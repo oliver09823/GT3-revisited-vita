@@ -34,3 +34,5 @@ dist/
 # Local agent settings and reference PDFs
 .claude/
 *.pdf
+build-vita/
+*.log

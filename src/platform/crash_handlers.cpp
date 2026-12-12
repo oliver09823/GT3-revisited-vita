@@ -1,3 +1,9 @@
+#ifdef __vita__
+namespace gt3r::platform {
+void install_crash_handlers() {}
+void crash_test(const char*) {}
+} // namespace gt3r::platform
+#else
 #include "platform/crash_handlers.h"
 
 #include "base/log_file.h"
@@ -248,3 +254,5 @@ void crash_test(const char* kind) {
 }
 
 } // namespace gt3r::platform
+
+#endif // __vita__
