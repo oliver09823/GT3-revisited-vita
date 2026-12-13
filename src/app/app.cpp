@@ -85,6 +85,9 @@ std::string absolute_disc_path(const std::string& path) {
     std::error_code ec;
     std::filesystem::path p(std::u8string(path.begin(), path.end())); // UTF-8 on every platform
     if (p.is_absolute()) return path;
+#ifdef __vita__
+    if (gt3r_is_vita_device_path(path)) return path;
+#endif
     std::filesystem::path abs = std::filesystem::absolute(p, ec);
     if (ec) return path;
     const std::u8string out = abs.lexically_normal().u8string();
@@ -1641,7 +1644,9 @@ void App::set_music_folder(const std::string& path) {
 void App::follow_music_folder(bool rescan) {
     const std::string folder = music_folder();
     music_access_ = platform::music_access(folder, data_dir_);
+#ifndef __vita__
     if (!music_.set_folder(music_access_ ? folder : std::string()) && rescan) music_.rescan();
+#endif
 }
 
 std::string App::save_folder() const { return game::save_folder(); }

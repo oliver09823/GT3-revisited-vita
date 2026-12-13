@@ -1,3 +1,7 @@
+#include <SDL3/SDL_log.h>
+#ifdef __vita__
+#include <psp2/io/fcntl.h>
+#endif
 #include "base/file.h"
 #include "platform/document_tree.h"
 
@@ -21,6 +25,88 @@ bool in_tree(const std::string&) { return false; }
 
 } // namespace
 
+#ifdef __vita__
+namespace {
+// SDL's stdio layer uses 32-bit offsets on the Vita, so images over 2 GB cannot be opened.
+// This stream reads with the Vita's own 64-bit calls.
+struct VitaFile {
+    SceUID fd;
+    Sint64 size;
+    Sint64 pos;
+};
+Sint64 SDLCALL vita_size(void* ud) { return static_cast<VitaFile*>(ud)->size; }
+Sint64 SDLCALL vita_seek(void* ud, Sint64 offset, SDL_IOWhence whence) {
+    auto* f = static_cast<VitaFile*>(ud);
+    const Sint64 base = whence == SDL_IO_SEEK_SET ? 0 : whence == SDL_IO_SEEK_CUR ? f->pos : f->size;
+    if (base + offset < 0) {
+        SDL_SetError("seek before the start of the file");
+        return -1;
+    }
+    f->pos = base + offset; // reads use sceIoPread with an explicit offset
+    return f->pos;
+}
+size_t SDLCALL vita_read(void* ud, void* ptr, size_t size, SDL_IOStatus* status) {
+    auto* f = static_cast<VitaFile*>(ud);
+    auto* out = static_cast<unsigned char*>(ptr);
+    size_t total = 0;
+    while (total < size) {
+        const size_t chunk = size - total < (1u << 20) ? size - total : (1u << 20);
+        const SceSSize n = sceIoPread(f->fd, out + total, SceSize(chunk), SceOff(f->pos));
+        if (n < 0) {
+            SDL_SetError("sceIoPread failed: 0x%08X", unsigned(n));
+            *status = SDL_IO_STATUS_ERROR;
+            break;
+        }
+        if (n == 0) {
+            *status = SDL_IO_STATUS_EOF;
+            break;
+        }
+        total += size_t(n);
+        f->pos += n;
+    }
+    return total;
+}
+size_t SDLCALL vita_write(void*, const void*, size_t, SDL_IOStatus* status) {
+    SDL_SetError("read-only file");
+    *status = SDL_IO_STATUS_READONLY;
+    return 0;
+}
+bool SDLCALL vita_close(void* ud) {
+    auto* f = static_cast<VitaFile*>(ud);
+    sceIoClose(f->fd);
+    delete f;
+    return true;
+}
+SDL_IOStream* vita_open(const std::string& path) {
+    const SceUID fd = sceIoOpen(path.c_str(), SCE_O_RDONLY, 0);
+    if (fd < 0) {
+        SDL_SetError("sceIoOpen failed: 0x%08X", unsigned(fd));
+        return nullptr;
+    }
+    const SceOff size = sceIoLseek(fd, 0, SCE_SEEK_END);
+    if (size < 0) {
+        SDL_SetError("sceIoLseek failed: 0x%08X", unsigned(size));
+        sceIoClose(fd);
+        return nullptr;
+    }
+    SDL_IOStreamInterface iface;
+    SDL_INIT_INTERFACE(&iface);
+    iface.size = vita_size;
+    iface.seek = vita_seek;
+    iface.read = vita_read;
+    iface.write = vita_write;
+    iface.close = vita_close;
+    auto* f = new VitaFile{fd, Sint64(size), 0};
+    SDL_IOStream* io = SDL_OpenIO(&iface, f);
+    if (!io) {
+        sceIoClose(fd);
+        delete f;
+    }
+    return io;
+}
+} // namespace
+#endif
+
 std::unique_ptr<File> File::open(const std::string& path) {
     SDL_IOStream* io = nullptr;
 #if defined(SDL_PLATFORM_ANDROID)
@@ -30,10 +116,19 @@ std::unique_ptr<File> File::open(const std::string& path) {
         io = SDL_IOFromFile(uri.c_str(), "rb");
     }
 #endif
+#ifdef __vita__
+    if (!io && !in_tree(path)) io = vita_open(path);
+#else
     if (!io && !in_tree(path)) io = SDL_IOFromFile(path.c_str(), "rb");
-    if (!io) return nullptr;
+#endif
+    if (!io) {
+        if (path.size() > 4 && path.compare(path.size() - 4, 4, ".iso") == 0)
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "open failed: %s: %s", path.c_str(), SDL_GetError());
+        return nullptr;
+    }
     Sint64 sz = SDL_GetIOSize(io);
     if (sz < 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "size failed: %s: %s", path.c_str(), SDL_GetError());
         SDL_CloseIO(io);
         return nullptr;
     }

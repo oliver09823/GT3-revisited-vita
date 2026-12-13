@@ -1,6 +1,22 @@
 #ifdef __vita__
+#include <SDL3/SDL.h>
+#include <cstdlib>
+#include <exception>
 namespace gt3r::platform {
-void install_crash_handlers() {}
+// Vita: no signals or backtraces, but an uncaught C++ exception (a thread that fails to
+// start, bad_alloc) should still say what it was before the app dies.
+static void vita_terminate() {
+    try {
+        if (auto e = std::current_exception()) std::rethrow_exception(e);
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "terminate called without an exception");
+    } catch (const std::exception& ex) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "uncaught exception: %s", ex.what());
+    } catch (...) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "uncaught non-standard exception");
+    }
+    std::_Exit(1);
+}
+void install_crash_handlers() { std::set_terminate(vita_terminate); }
 void crash_test(const char*) {}
 } // namespace gt3r::platform
 #else

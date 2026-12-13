@@ -64,6 +64,9 @@ bool is_absolute_disc_path(std::string_view p) {
     if (p.empty()) return false;
     if (is_uri(p)) return true;
     if (is_sep(p[0])) return true; // POSIX root, or \\server\share
+#ifdef __vita__
+    if (gt3r_is_vita_device_path(p)) return true;
+#endif
     return has_drive_letter(p) && p.size() >= 3 && is_sep(p[2]);
 }
 
